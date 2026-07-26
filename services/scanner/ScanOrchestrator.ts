@@ -21,7 +21,7 @@ import { SECTION_DEFINITIONS } from './prompts/sectionPrompts'
 import { buildProjectContext, formatProjectContext } from './ProjectContext'
 import { formatPrecheckCandidates, runDeterministicPrechecks } from './DeterministicPrechecks'
 import { verifyAndDeduplicateFindings } from './FindingVerification'
-import { AI_MAX_CONCURRENT_ZONE_SCANS, compactAiPayload, planAiSecurityScan, type PreparedAiPayload } from './ScanPayload'
+import { AI_MAX_CONCURRENT_ZONE_SCANS, AI_MAX_TOTAL_SOURCE_CHARS, compactAiPayload, planAiSecurityScan, type PreparedAiPayload } from './ScanPayload'
 
 const AI_SCAN_PROVIDER_TIMEOUT_MS = readLimit('AI_SCAN_PROVIDER_TIMEOUT_MS', 45_000)
 
@@ -73,6 +73,57 @@ function mergeAuditReports(reports: AuditReport[]): AuditReport | null {
   }
 }
 
+function validateAiPreflight(scanId: string, repoFullName: string, fileCount: number) {
+  const envPresence = {
+    deepseekApiKey: Boolean(process.env.DEEPSEEK_API_KEY),
+    deepseekModel: Boolean(process.env.DEEPSEEK_MODEL),
+    deepseekBaseUrl: Boolean(process.env.DEEPSEEK_BASE_URL),
+    supabaseUrl: Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL),
+    supabaseServiceRole: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
+    githubTokenEncryptionKey: Boolean(process.env.GITHUB_TOKEN_ENCRYPTION_KEY),
+  }
+
+  console.info('[ScanOrchestrator] AI preflight', {
+    scanId,
+    repoFullName,
+    fileCount,
+    model: AI_PROVIDER_MODEL,
+    maxTotalSourceChars: AI_MAX_TOTAL_SOURCE_CHARS,
+    envPresence,
+  })
+
+  if (!envPresence.deepseekApiKey) {
+    throw new Error('AI_PROVIDER_missing_config')
+  }
+  if (fileCount <= 0) {
+    throw new Error('AI_PROVIDER_empty_payload')
+  }
+}
+
+function chooseTerminalAiFailure(incompleteZones: string[]): ProviderFailureReason | 'invalid_json' | null {
+  const reasons = incompleteZones
+    .map((entry) => entry.split(': ').pop()?.trim())
+    .filter((reason): reason is ProviderFailureReason | 'invalid_json' => Boolean(reason))
+
+  if (!reasons.length) return null
+
+  const priority: Array<ProviderFailureReason | 'invalid_json'> = [
+    'missing_config',
+    'auth',
+    'insufficient_balance',
+    'invalid_request',
+    'payload_too_large',
+    'rate_limit',
+    'provider_unavailable',
+    'timeout',
+    'empty_response',
+    'invalid_json',
+    'unknown',
+  ]
+
+  return priority.find((reason) => reasons.includes(reason)) ?? null
+}
+
 export async function runAIScan(
   scanId: string,
   userId: string
@@ -115,10 +166,12 @@ export async function runAIScan(
       throw new Error('No files to scan')
     }
 
+    validateAiPreflight(scanId, scan.repo_full_name, allFiles.length)
+
     markStage('delete_old_results')
     const deleteRes = await deleteScanResultsForScan(scanId)
     if (!deleteRes.ok) {
-      throw new Error('Failed to prepare database')
+      throw new Error(`DB_PERSISTENCE_prepare_results:${deleteRes.error ?? 'delete_failed'}`)
     }
 
     markStage('project_understanding')
@@ -128,7 +181,7 @@ export async function runAIScan(
 
     markStage('prepare_files')
     const scanPlan = planAiSecurityScan(allFiles, precheckCandidates.map((candidate) => candidate.file_path).filter(Boolean) as string[])
-    if (!scanPlan.payloads.length) throw new Error('AI_PROVIDER_payload_too_large')
+    if (!scanPlan.payloads.length) throw new Error('AI_PROVIDER_empty_payload')
 
     console.info('[ScanOrchestrator] scan plan selected', {
       scanId,
@@ -242,8 +295,9 @@ export async function runAIScan(
     }
 
     if (completedZoneCount === 0) {
-      const permanentFailure = incompleteZones.find((entry) => /: (auth|invalid_request|insufficient_balance)$/.test(entry))
-      if (permanentFailure) throw providerError(permanentFailure.split(': ')[1] as ProviderFailureReason)
+      const terminalReason = chooseTerminalAiFailure(incompleteZones)
+      if (terminalReason === 'invalid_json') throw new Error('AI_PROVIDER_invalid_json')
+      if (terminalReason) throw providerError(terminalReason)
       throw new Error('AI_PROVIDER_unsupported_structured_response')
     }
     if (incompleteZones.length > 0) {
@@ -299,7 +353,7 @@ export async function runAIScan(
 
       markStage('save_findings')
       const insertResult = await createScanResults(scanId, userId, uniqueFindings)
-      if (!insertResult.ok) throw new Error(insertResult.error)
+      if (!insertResult.ok) throw new Error(`DB_PERSISTENCE_scan_results:${insertResult.error}`)
     }
 
     markStage('update_scan_summary')
@@ -316,7 +370,7 @@ export async function runAIScan(
     ]
     markStage('reset_report')
     const resetReportResult = await resetScanReport(scanId, analysisWarnings)
-    if (!resetReportResult.ok) throw new Error('Failed to reset report state')
+    if (!resetReportResult.ok) throw new Error(`DB_PERSISTENCE_reset_report:${resetReportResult.error ?? 'reset_failed'}`)
 
     // Mark complete correctly and clear any stale scan errors.
     markStage('mark_complete')
@@ -334,7 +388,7 @@ export async function runAIScan(
     })
 
     if (!updateRes.ok) {
-      throw new Error('Failed to update scan status')
+      throw new Error(`DB_PERSISTENCE_scan_status:${updateRes.error ?? 'update_failed'}`)
     }
 
     console.info('[ScanOrchestrator] completion update persisted', { scanId, status: 'completed' })

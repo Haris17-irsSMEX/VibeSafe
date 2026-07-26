@@ -4,6 +4,7 @@ import OpenAI from 'openai'
 import { SYSTEM_PROMPT } from './prompts/systemPrompt'
 
 export const AI_PROVIDER_MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-chat'
+export const AI_PROVIDER_BASE_URL = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'
 export const AI_PROVIDER_TIMEOUT_MS = readLimit('AI_PROVIDER_TIMEOUT_MS', 75_000)
 export const AI_RETRY_COUNT = readLimit('AI_RETRY_COUNT', 1)
 const TEMPERATURE = 0.1
@@ -11,6 +12,7 @@ const MAX_TOKENS = readLimit('AI_MAX_OUTPUT_TOKENS', 4_500)
 const RETRY_DELAY_MS = 1_500
 
 export type ProviderFailureReason =
+  | 'missing_config'
   | 'auth'
   | 'rate_limit'
   | 'provider_unavailable'
@@ -44,8 +46,8 @@ function readLimit(name: string, fallback: number): number {
 
 function createDeepSeekClient(timeoutMs = AI_PROVIDER_TIMEOUT_MS): OpenAI {
   const apiKey = process.env.DEEPSEEK_API_KEY
-  if (!apiKey) throw new Error('missing_provider_key')
-  return new OpenAI({ apiKey, baseURL: 'https://api.deepseek.com', timeout: timeoutMs, maxRetries: 0 })
+  if (!apiKey) throw new Error('missing_provider_config:DEEPSEEK_API_KEY')
+  return new OpenAI({ apiKey, baseURL: AI_PROVIDER_BASE_URL, timeout: timeoutMs, maxRetries: 0 })
 }
 
 function sleep(ms: number): Promise<void> {
@@ -62,12 +64,13 @@ function classifyFailure(error: unknown): { reason: ProviderFailureReason; statu
   const code = typeof record.code === 'string' ? record.code : undefined
   const message = error instanceof Error ? error.message.toLowerCase() : ''
 
-  if (status === 401 || status === 403 || message.includes('missing_provider_key')) return { reason: 'auth', status, code }
+  if (message.includes('missing_provider_config')) return { reason: 'missing_config', status, code }
+  if (status === 401 || status === 403) return { reason: 'auth', status, code }
+  if (status === 402 || /insufficient balance|payment required|billing error|quota/i.test(message)) return { reason: 'insufficient_balance', status, code }
   if (status === 429) return { reason: 'rate_limit', status, code }
   if (status === 413 || /context length|context.?window|token limit|request too large|payload too large|max(?:imum)? .*tokens/i.test(message)) return { reason: 'payload_too_large', status, code }
   if ([500, 502, 503, 504].includes(status ?? 0)) return { reason: 'provider_unavailable', status, code }
   if (status === 400 || status === 404 || /invalid model|invalid request|malformed/i.test(message)) return { reason: 'invalid_request', status, code }
-  if (status === 402 || /insufficient balance|payment required|billing error/i.test(message)) return { reason: 'insufficient_balance', status, code }
   if (/timeout|etimedout|aborterror|network error|fetch failed|econnreset|enotfound/i.test(message)) return { reason: 'timeout', status, code }
   return { reason: 'unknown', status, code }
 }
@@ -88,6 +91,7 @@ function logProviderFailure(
     scanId: diagnostics.scanId,
     repoFullName: diagnostics.repoFullName,
     model: AI_PROVIDER_MODEL,
+    providerBaseUrlConfigured: Boolean(process.env.DEEPSEEK_BASE_URL),
     sectionName,
     attempt,
     selectedFiles: diagnostics.selectedFiles,

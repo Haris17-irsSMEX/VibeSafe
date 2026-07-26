@@ -13,14 +13,20 @@ export const maxDuration = 300
 
 function getSafeAiFailureMessage(error: unknown): string {
   const marker = error instanceof Error ? error.message : ''
+  if (marker.includes('AI_PROVIDER_missing_config')) return 'AI scanner is not configured. Missing server configuration.'
   if (marker.includes('AI_PROVIDER_auth')) return 'AI provider authentication failed. Please check configuration.'
+  if (marker.includes('AI_PROVIDER_insufficient_balance')) return 'AI provider quota or billing limit was reached. Please retry after credits are available.'
   if (marker.includes('AI_PROVIDER_rate_limit')) return 'AI provider rate limit reached. Please retry shortly.'
   if (marker.includes('AI_PROVIDER_provider_unavailable')) return 'AI provider is temporarily unavailable. Please retry.'
   if (marker.includes('AI_PROVIDER_payload_too_large')) return 'This repository is large, so CtrlCode is analyzing it in multiple security-focused passes.'
+  if (marker.includes('AI_PROVIDER_empty_payload')) return 'AI scanner could not build a safe repository payload from the collected files.'
   if (marker.includes('AI_PROVIDER_timeout')) return 'AI analysis timed out. Please retry.'
   if (marker.includes('AI_PROVIDER_empty_response')) return 'AI provider returned an empty response. Please retry.'
   if (marker.includes('AI_PROVIDER_invalid_json')) return 'AI provider returned an invalid response. Please retry.'
+  if (marker.includes('AI_PROVIDER_invalid_request')) return 'AI provider rejected the request. Please check scanner configuration.'
   if (marker.includes('AI_PROVIDER_unsupported_structured_response')) return 'AI provider returned an unsupported structured response. Please retry.'
+  if (marker.includes('DB_PERSISTENCE_scan_results')) return 'AI analysis completed, but findings could not be saved.'
+  if (marker.includes('DB_PERSISTENCE')) return 'AI analysis completed, but scan data could not be saved.'
   return 'AI analysis failed. Please retry.'
 }
 

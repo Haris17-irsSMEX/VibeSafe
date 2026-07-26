@@ -129,10 +129,11 @@ export async function createScanResults(
     return typeof val === 'string' ? val : String(val || '')
   }
 
-  const validSeverities = ['critical', 'high', 'medium', 'low']
+  const validSeverities = ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']
   const mapSeverity = (sev: unknown) => {
-    const s = safeString(sev).toLowerCase()
-    return validSeverities.includes(s) ? s : 'medium'
+    const s = safeString(sev).toUpperCase()
+    if (s === 'INFO' || s === 'INFORMATIONAL') return 'LOW'
+    return validSeverities.includes(s) ? s : 'MEDIUM'
   }
 
   const mapCategory = (cat: unknown) => {
@@ -156,7 +157,7 @@ export async function createScanResults(
       description: safeString(f.description) || 'Security issue detected.',
       recommendation: safeString(f.recommendation) || 'Review and fix this issue using secure coding practices.',
       why_it_matters: f.why_it_matters ? safeString(f.why_it_matters) : (
-        ['critical', 'high'].includes(mapSeverity(f.severity))
+        ['CRITICAL', 'HIGH'].includes(mapSeverity(f.severity))
           ? 'This issue can create serious security risk and should be fixed before production use.'
           : 'This issue may expose the application to security risk if left unresolved.'
       ),
