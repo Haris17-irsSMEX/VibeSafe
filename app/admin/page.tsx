@@ -165,13 +165,14 @@ function AdminPlanSelector({
       <select
         name="plan"
         defaultValue={currentPlan}
-        className="min-h-9 rounded-lg border border-cc-border bg-cc-bg-secondary px-3 text-xs text-cc-text outline-none transition-colors focus:border-cc-border-strong focus:ring-2 focus:ring-white/10"
+        className="min-h-9 rounded-lg border border-cc-border bg-[#181818] px-3 text-xs font-medium text-[#F5F5F5] outline-none transition-colors [color-scheme:dark] focus:border-cc-border-strong focus:ring-2 focus:ring-white/10 disabled:cursor-not-allowed disabled:border-white/5 disabled:bg-[#121212] disabled:text-[#737373]"
+        style={{ backgroundColor: '#181818', color: '#F5F5F5' }}
         aria-label="Select plan override"
       >
-        <option value="free">Free</option>
-        <option value="starter">Starter</option>
-        <option value="builder">Builder</option>
-        <option value="pro">Legacy Pro</option>
+        <option className="bg-[#181818] text-[#F5F5F5]" style={{ backgroundColor: '#181818', color: '#F5F5F5' }} value="free">Free</option>
+        <option className="bg-[#181818] text-[#F5F5F5]" style={{ backgroundColor: '#181818', color: '#F5F5F5' }} value="starter">Starter</option>
+        <option className="bg-[#181818] text-[#F5F5F5]" style={{ backgroundColor: '#181818', color: '#F5F5F5' }} value="builder">Builder</option>
+        <option className="bg-[#181818] text-[#F5F5F5]" style={{ backgroundColor: '#181818', color: '#F5F5F5' }} value="pro">Legacy Pro</option>
       </select>
       <button
         type="submit"
