@@ -3,12 +3,14 @@
 import OpenAI from 'openai'
 import { SYSTEM_PROMPT } from './prompts/systemPrompt'
 
-export const AI_PROVIDER_MODEL = process.env.DEEPSEEK_MODEL || 'deepseek-chat'
-export const AI_PROVIDER_BASE_URL = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'
+export const AI_PROVIDER_MODEL = process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-chat'
+export const AI_PROVIDER_BASE_URL = process.env.DEEPSEEK_BASE_URL?.trim() || 'https://api.deepseek.com'
 export const AI_PROVIDER_TIMEOUT_MS = readLimit('AI_PROVIDER_TIMEOUT_MS', 75_000)
 export const AI_RETRY_COUNT = readLimit('AI_RETRY_COUNT', 1)
+const EMPTY_RESPONSE_RETRY_COUNT = readLimit('AI_EMPTY_RESPONSE_RETRY_COUNT', 2)
 const TEMPERATURE = 0.1
 const MAX_TOKENS = readLimit('AI_MAX_OUTPUT_TOKENS', 4_500)
+const EMPTY_RESPONSE_RETRY_MAX_TOKENS = readLimit('AI_EMPTY_RESPONSE_RETRY_MAX_TOKENS', 8_000)
 const RETRY_DELAY_MS = 1_500
 
 export type ProviderFailureReason =
@@ -45,7 +47,7 @@ function readLimit(name: string, fallback: number): number {
 }
 
 function createDeepSeekClient(timeoutMs = AI_PROVIDER_TIMEOUT_MS): OpenAI {
-  const apiKey = process.env.DEEPSEEK_API_KEY
+  const apiKey = process.env.DEEPSEEK_API_KEY?.trim()
   if (!apiKey) throw new Error('missing_provider_config:DEEPSEEK_API_KEY')
   return new OpenAI({ apiKey, baseURL: AI_PROVIDER_BASE_URL, timeout: timeoutMs, maxRetries: 0 })
 }
@@ -56,6 +58,79 @@ function sleep(ms: number): Promise<void> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function extractTextValue(value: unknown): string {
+  if (typeof value === 'string') return value.trim()
+  if (!Array.isArray(value)) return ''
+
+  return value
+    .map((part) => {
+      if (typeof part === 'string') return part
+      if (!isRecord(part)) return ''
+      if (typeof part.text === 'string') return part.text
+      if (typeof part.content === 'string') return part.content
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
+    .trim()
+}
+
+interface ProviderTextResult {
+  text: string
+  source: string | null
+  choiceCount: number
+  finishReasons: string[]
+  messageFields: string[]
+  candidateLengths: Record<string, number>
+}
+
+/**
+ * DeepSeek normally returns message.content, but OpenAI-compatible gateways and
+ * reasoning models can place the only usable completion in an alternate field.
+ * Inspect known text fields without logging or stringifying the provider body.
+ */
+function extractProviderText(response: unknown): ProviderTextResult {
+  const responseRecord = isRecord(response) ? response : {}
+  const choices = Array.isArray(responseRecord.choices) ? responseRecord.choices : []
+  const candidates: Array<{ source: string; text: string }> = []
+  const finishReasons = new Set<string>()
+  const messageFields = new Set<string>()
+
+  choices.forEach((rawChoice, index) => {
+    if (!isRecord(rawChoice)) return
+    if (typeof rawChoice.finish_reason === 'string') finishReasons.add(rawChoice.finish_reason)
+
+    const message = isRecord(rawChoice.message) ? rawChoice.message : {}
+    Object.keys(message).forEach((key) => messageFields.add(key))
+    candidates.push(
+      { source: `choices[${index}].message.content`, text: extractTextValue(message.content) },
+      { source: `choices[${index}].message.reasoning_content`, text: extractTextValue(message.reasoning_content) },
+      { source: `choices[${index}].text`, text: extractTextValue(rawChoice.text) }
+    )
+
+    const delta = isRecord(rawChoice.delta) ? rawChoice.delta : {}
+    candidates.push(
+      { source: `choices[${index}].delta.content`, text: extractTextValue(delta.content) },
+      { source: `choices[${index}].delta.reasoning_content`, text: extractTextValue(delta.reasoning_content) }
+    )
+  })
+
+  candidates.push(
+    { source: 'output_text', text: extractTextValue(responseRecord.output_text) },
+    { source: 'content', text: extractTextValue(responseRecord.content) }
+  )
+
+  const usable = candidates.find((candidate) => candidate.text.length > 0)
+  return {
+    text: usable?.text ?? '',
+    source: usable?.source ?? null,
+    choiceCount: choices.length,
+    finishReasons: Array.from(finishReasons),
+    messageFields: Array.from(messageFields),
+    candidateLengths: Object.fromEntries(candidates.map((candidate) => [candidate.source, candidate.text.length])),
+  }
 }
 
 function classifyFailure(error: unknown): { reason: ProviderFailureReason; status?: number; code?: string } {
@@ -143,22 +218,54 @@ async function attemptScan(
   }
 
   try {
+    const outputTokenLimit = attempt > 1
+      ? Math.max(MAX_TOKENS, EMPTY_RESPONSE_RETRY_MAX_TOKENS)
+      : MAX_TOKENS
     const response = await client.chat.completions.create({
       model: AI_PROVIDER_MODEL,
       temperature: TEMPERATURE,
-      max_tokens: MAX_TOKENS,
+      max_tokens: outputTokenLimit,
       response_format: { type: 'json_object' },
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
       ],
     })
-    const rawText = response.choices?.[0]?.message?.content?.trim() ?? ''
-    if (rawText) return { ok: true, rawText, attempts: attempt }
+    const extracted = extractProviderText(response)
+    if (extracted.text) {
+      if (extracted.source !== 'choices[0].message.content') {
+        console.info('[DeepSeekScanner] provider text recovered from alternate field', {
+          scanId: diagnostics.scanId,
+          repoFullName: diagnostics.repoFullName,
+          sectionName,
+          attempt,
+          model: AI_PROVIDER_MODEL,
+          source: extracted.source,
+          responseChars: extracted.text.length,
+          finishReasons: extracted.finishReasons,
+        })
+      }
+      return { ok: true, rawText: extracted.text, attempts: attempt }
+    }
 
     const reason: ProviderFailureReason = 'empty_response'
+    console.warn('[DeepSeekScanner] provider returned no usable text', {
+      scanId: diagnostics.scanId,
+      repoFullName: diagnostics.repoFullName,
+      sectionName,
+      attempt,
+      maxAttempts: EMPTY_RESPONSE_RETRY_COUNT + 1,
+      model: AI_PROVIDER_MODEL,
+      choiceCount: extracted.choiceCount,
+      finishReasons: extracted.finishReasons,
+      messageFields: extracted.messageFields,
+      candidateLengths: extracted.candidateLengths,
+      outputTokenLimit,
+      promptTokens: response.usage?.prompt_tokens,
+      completionTokens: response.usage?.completion_tokens,
+    })
     logProviderFailure(sectionName, attempt, reason, diagnostics, { responseEmpty: true })
-    if (attempt <= AI_RETRY_COUNT) {
+    if (attempt <= EMPTY_RESPONSE_RETRY_COUNT) {
       await sleep(RETRY_DELAY_MS * attempt)
       return attemptScan(sectionName, systemPrompt, userPrompt, attempt + 1, diagnostics)
     }

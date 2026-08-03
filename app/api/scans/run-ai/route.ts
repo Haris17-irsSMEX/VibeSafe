@@ -21,7 +21,7 @@ function getSafeAiFailureMessage(error: unknown): string {
   if (marker.includes('AI_PROVIDER_payload_too_large')) return 'This repository is large, so CtrlCode is analyzing it in multiple security-focused passes.'
   if (marker.includes('AI_PROVIDER_empty_payload')) return 'AI scanner could not build a safe repository payload from the collected files.'
   if (marker.includes('AI_PROVIDER_timeout')) return 'AI analysis timed out. Please retry.'
-  if (marker.includes('AI_PROVIDER_empty_response')) return 'AI provider returned an empty response. Please retry.'
+  if (marker.includes('AI_PROVIDER_empty_response')) return 'AI provider returned no usable response after retrying. Please retry.'
   if (marker.includes('AI_PROVIDER_invalid_json')) return 'AI provider returned an invalid response. Please retry.'
   if (marker.includes('AI_PROVIDER_invalid_request')) return 'AI provider rejected the request. Please check scanner configuration.'
   if (marker.includes('AI_PROVIDER_unsupported_structured_response')) return 'AI provider returned an unsupported structured response. Please retry.'
