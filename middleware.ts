@@ -1,8 +1,23 @@
 import { updateSession } from '@/lib/supabase/middleware'
-import { type NextRequest } from 'next/server'
+import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
-  const response = await updateSession(request)
+  const pathname = request.nextUrl.pathname
+  const authRoutedPaths = [
+    '/admin',
+    '/dashboard',
+    '/results',
+    '/scan',
+    '/settings',
+    '/system-testing',
+  ]
+  const needsAuthRouting =
+    pathname === '/login' ||
+    authRoutedPaths.some((path) => pathname === path || pathname.startsWith(`${path}/`))
+
+  const response = needsAuthRouting
+    ? await updateSession(request)
+    : NextResponse.next({ request })
 
   // Security headers
   response.headers.set('X-Frame-Options', 'DENY')
@@ -18,6 +33,6 @@ export async function middleware(request: NextRequest) {
 
 export const config = {
   matcher: [
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!api|_next/static|_next/image|favicon.ico|robots.txt|sitemap.xml|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml|woff|woff2|ttf)$).*)',
   ],
 }
